@@ -3,21 +3,53 @@
 SSH_PORT=${SSH_PORT:-22}
 CHECK_INTERVAL=${CHECK_INTERVAL:-10}
 
+if ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || [ "$SSH_PORT" -lt 1 ] || [ "$SSH_PORT" -gt 65535 ]; then
+    echo "Invalid SSH_PORT: $SSH_PORT" >&2
+    exit 2
+fi
+
+if ! [[ "$CHECK_INTERVAL" =~ ^[0-9]+$ ]] || [ "$CHECK_INTERVAL" -lt 1 ]; then
+    echo "Invalid CHECK_INTERVAL: $CHECK_INTERVAL" >&2
+    exit 2
+fi
+
+for command in ip ss awk sleep; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "Required command not found: $command" >&2
+        exit 2
+    fi
+done
+
 while true; do
 
-    MAIN_ROUTE=$(ip route | grep default | grep -v tun | head -n1)
-    MAIN_IF=$(echo "$MAIN_ROUTE" | awk '{print $5}')
-    MAIN_GW=$(echo "$MAIN_ROUTE" | awk '{print $3}')
+    MAIN_ROUTE=$(ip -4 route show default | awk '$0 !~ /(^| )dev tun/ && $0 !~ /(^| )dev wg/ { print; exit }')
+    MAIN_IF=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit } }' <<<"$MAIN_ROUTE")
+    MAIN_GW=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit } }' <<<"$MAIN_ROUTE")
 
-    SSH_CLIENT_IP=$(ss -tnp | grep ":$SSH_PORT" | grep ESTAB | awk '{print $5}' | cut -d: -f1 | head -n1)
+    SSH_CLIENT_IP=$(
+        ss -Htn state established |
+            awk -v port=":$SSH_PORT" '
+                $4 ~ port "$" {
+                    peer = $5
+                    gsub(/^\[/, "", peer)
+                    sub(/\]:[0-9]+$/, "", peer)
+                    sub(/:[0-9]+$/, "", peer)
+                    if (peer ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+                        print peer
+                        exit
+                    }
+                }
+            '
+    )
 
-    if [ ! -z "$SSH_CLIENT_IP" ] && [ ! -z "$MAIN_GW" ]; then
-        ip route replace "$SSH_CLIENT_IP" via "$MAIN_GW" dev "$MAIN_IF"
+    if [ -n "$SSH_CLIENT_IP" ] && [ -n "$MAIN_GW" ] && [ -n "$MAIN_IF" ]; then
+        ip -4 route replace "$SSH_CLIENT_IP/32" via "$MAIN_GW" dev "$MAIN_IF"
     fi
 
-    iptables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null
-    if [ $? -ne 0 ]; then
-        iptables -I INPUT 1 -p tcp --dport "$SSH_PORT" -j ACCEPT
+    if command -v iptables >/dev/null 2>&1; then
+        if ! iptables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null; then
+            iptables -I INPUT 1 -p tcp --dport "$SSH_PORT" -j ACCEPT
+        fi
     fi
 
     sleep "$CHECK_INTERVAL"

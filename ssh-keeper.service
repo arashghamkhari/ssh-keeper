@@ -1,11 +1,14 @@
 [Unit]
 Description=Keep SSH reachable while VPN is active
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ssh-keeper.sh
-Restart=always
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/etc/default/ssh-keeper
+ExecStart=/usr/local/libexec/ssh-keeper/ssh-keeper
+Restart=on-failure
 RestartSec=5
 
 [Install]
