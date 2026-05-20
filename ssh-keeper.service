@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep SSH reachable while VPN is active
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ssh-keeper.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

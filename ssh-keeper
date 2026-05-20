@@ -1,0 +1,25 @@
+#!/bin/bash
+
+SSH_PORT=${SSH_PORT:-22}
+CHECK_INTERVAL=${CHECK_INTERVAL:-10}
+
+while true; do
+
+    MAIN_ROUTE=$(ip route | grep default | grep -v tun | head -n1)
+    MAIN_IF=$(echo "$MAIN_ROUTE" | awk '{print $5}')
+    MAIN_GW=$(echo "$MAIN_ROUTE" | awk '{print $3}')
+
+    SSH_CLIENT_IP=$(ss -tnp | grep ":$SSH_PORT" | grep ESTAB | awk '{print $5}' | cut -d: -f1 | head -n1)
+
+    if [ ! -z "$SSH_CLIENT_IP" ] && [ ! -z "$MAIN_GW" ]; then
+        ip route replace "$SSH_CLIENT_IP" via "$MAIN_GW" dev "$MAIN_IF"
+    fi
+
+    iptables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null
+    if [ $? -ne 0 ]; then
+        iptables -I INPUT 1 -p tcp --dport "$SSH_PORT" -j ACCEPT
+    fi
+
+    sleep "$CHECK_INTERVAL"
+
+done
