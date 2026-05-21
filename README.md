@@ -111,14 +111,14 @@ sudo nano /etc/default/vpn-lockout-guard
 Default values:
 
 ```bash
-CHECK_INTERVAL=10
+CHECK_INTERVAL=5
 TABLE_ID=100
 MARK_ID=22
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `CHECK_INTERVAL` | `10` | Number of seconds between route and firewall checks. |
+| `CHECK_INTERVAL` | `5` | Number of seconds between route and firewall checks. |
 | `TABLE_ID` | `100` | Dedicated policy routing table used for marked replies. |
 | `MARK_ID` | `22` | `fwmark` and `connmark` value used to tag inbound connections and their replies. |
 
