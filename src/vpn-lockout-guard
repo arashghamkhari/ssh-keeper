@@ -23,12 +23,40 @@ if ! [[ "$MARK_ID" =~ ^[0-9]+$ ]] || [ "$MARK_ID" -lt 1 ]; then
     exit 2
 fi
 
-for command in ip iptables awk grep sleep; do
+for command in ip iptables awk sleep; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "Required command not found: $command" >&2
         exit 2
     fi
 done
+
+MARK_HEX="0x$(printf '%x' "$MARK_ID")"
+
+count_policy_rules() {
+    ip rule list |
+        awk -v mark="$MARK_HEX" -v table="$TABLE_ID" '
+            $0 ~ ("fwmark " mark "([ /]|$)") && $0 ~ ("lookup " table "$") {
+                count++
+            }
+            END {
+                print count + 0
+            }
+        '
+}
+
+ensure_single_policy_rule() {
+    local rule_count
+
+    rule_count=$(count_policy_rules)
+    while [ "$rule_count" -gt 1 ]; do
+        ip rule del fwmark "$MARK_ID" table "$TABLE_ID" &>/dev/null || break
+        rule_count=$((rule_count - 1))
+    done
+
+    if [ "$rule_count" -eq 0 ]; then
+        ip rule add fwmark "$MARK_ID" table "$TABLE_ID" &>/dev/null
+    fi
+}
 
 while true; do
 
@@ -69,8 +97,7 @@ while true; do
         ip route replace default dev "$MAIN_IF" table "$TABLE_ID" &>/dev/null
     fi
 
-    ip rule list | grep -q "fwmark 0x$(printf '%x' "$MARK_ID").*lookup $TABLE_ID" || \
-        ip rule add fwmark "$MARK_ID" table "$TABLE_ID" &>/dev/null
+    ensure_single_policy_rule
 
     sleep "$CHECK_INTERVAL"
 
