@@ -1,74 +1,60 @@
-# SSH Keeper
+# VPN Lockout Guard
 
-**SSH Keeper** is a lightweight Linux service that keeps external SSH access reachable on servers where a VPN is installed and all traffic is routed through the VPN.
+**VPN Lockout Guard** is a lightweight Linux service that helps prevent inbound
+connections from breaking when a full-tunnel VPN changes the server's default
+route.
 
-It is built for a common server administration problem: after enabling a full-tunnel VPN, the server's default route changes, and SSH connections from outside the VPN can break or become unreachable. SSH Keeper continuously detects the connected SSH client, adds a direct host route for that client through the server's original network gateway, and keeps the configured SSH port allowed in `iptables` when available.
-
-## Table of Contents
-
-- [Features](#features)
-- [How It Works](#how-it-works)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Configuration](#configuration)
-- [Service Management](#service-management)
-- [Uninstallation](#uninstallation)
-- [Troubleshooting](#troubleshooting)
-- [Security Notes](#security-notes)
-- [Project Structure](#project-structure)
+It marks new inbound connections that arrive through the server's main
+non-VPN network interface, restores that mark on the matching reply packets,
+and uses Linux policy routing to send those replies back through the same
+public path.
 
 ## Features
 
-- Keeps SSH reachable when a full-tunnel VPN changes the server's default route
-- Supports VPN interfaces such as WireGuard `wg*` and tunnel `tun*`
-- Detects the active SSH client IP on the configured SSH port
-- Adds or replaces a `/32` host route for the SSH client through the main gateway
-- Ensures an `iptables` rule exists for the configured SSH port when `iptables` is installed
+- Keeps inbound public connections stable while a full-tunnel VPN is active
+- Supports common VPN interfaces such as `tun*` and `wg*`
+- Uses `iptables` connection marks and packet marks
+- Uses a dedicated policy routing table for marked replies
 - Runs as a `systemd` service
-- Uses a simple environment-style config file at `/etc/default/ssh-keeper`
+- Uses a simple environment-style config file at `/etc/default/vpn-lockout-guard`
 - Includes install and uninstall scripts
 
 ## How It Works
 
-SSH Keeper runs in a continuous loop. On every check interval, it:
+VPN Lockout Guard runs in a continuous loop. On every check interval, it:
 
 1. Finds the IPv4 default route that does not go through a VPN interface such as `tun*` or `wg*`.
-2. Extracts the server's main gateway and network interface from that route.
-3. Detects an established SSH connection on the configured SSH port.
-4. Extracts the external SSH client's IPv4 address.
-5. Adds or replaces a dedicated `/32` route for that SSH client through the original gateway.
-6. Ensures the configured SSH port is allowed in the `iptables` `INPUT` chain, if `iptables` exists.
+2. Extracts the server's main non-VPN gateway and network interface.
+3. Adds an `iptables` mangle rule that saves a connection mark on new inbound connections entering through that interface.
+4. Adds an `iptables` mangle rule that restores the saved connection mark onto locally generated reply packets.
+5. Replaces the default route in a dedicated policy routing table.
+6. Adds an `ip rule` so packets with the configured mark use that table.
 7. Sleeps for `CHECK_INTERVAL` seconds and repeats.
 
 ```mermaid
 flowchart TD
-    A[Start ssh-keeper service] --> B[Load /etc/default/ssh-keeper]
+    A[Start vpn-lockout-guard service] --> B[Load /etc/default/vpn-lockout-guard]
     B --> C[Find non-VPN default IPv4 route]
     C --> D[Extract main gateway and interface]
-    D --> E[Find established SSH client IP]
-    E --> F{Client IP and main route found?}
-    F -- Yes --> G[Replace client /32 route via main gateway]
-    F -- No --> H[Skip route update]
-    G --> I{iptables available?}
-    H --> I
-    I -- Yes --> J[Ensure SSH INPUT rule exists]
-    I -- No --> K[Skip firewall update]
-    J --> L[Sleep CHECK_INTERVAL]
-    K --> L
-    L --> C
+    D --> E[Mark new inbound connections on main interface]
+    E --> F[Restore connection mark on reply packets]
+    F --> G[Update dedicated routing table]
+    G --> H[Ensure fwmark policy rule exists]
+    H --> I[Sleep CHECK_INTERVAL]
+    I --> C
 ```
 
 Example route effect:
 
 ```text
-SSH client IP: 203.0.113.10
 Main gateway: 192.0.2.1
 Main interface: eth0
+Routing table: 100
+Mark: 22
 
-ip -4 route replace 203.0.113.10/32 via 192.0.2.1 dev eth0
+ip route replace default via 192.0.2.1 dev eth0 table 100
+ip rule add fwmark 22 table 100
 ```
-
-This means the server can still reply to the external SSH client through the normal public network path, even when general outbound traffic is routed through the VPN.
 
 ## Requirements
 
@@ -77,11 +63,9 @@ This means the server can still reply to the external SSH client through the nor
 - Required commands:
   - `bash`
   - `ip`
-  - `ss`
+  - `iptables`
   - `awk`
   - `sleep`
-- Optional command:
-  - `iptables`, used to keep the SSH port allowed in the firewall
 
 ## Installation
 
@@ -93,22 +77,22 @@ sudo ./install.sh
 
 The installer will:
 
-- Install the main executable to:
+- Install the executable to:
 
 ```text
-/usr/local/libexec/ssh-keeper/ssh-keeper
+/usr/local/libexec/vpn-lockout-guard/vpn-lockout-guard
 ```
 
 - Install the `systemd` service to:
 
 ```text
-/etc/systemd/system/ssh-keeper.service
+/etc/systemd/system/vpn-lockout-guard.service
 ```
 
 - Install the default config file, if it does not already exist:
 
 ```text
-/etc/default/ssh-keeper
+/etc/default/vpn-lockout-guard
 ```
 
 - Reload `systemd`
@@ -121,36 +105,38 @@ The installer will:
 The main configuration file is:
 
 ```bash
-sudo nano /etc/default/ssh-keeper
+sudo nano /etc/default/vpn-lockout-guard
 ```
 
 Default values:
 
 ```bash
-SSH_PORT=22
 CHECK_INTERVAL=10
+TABLE_ID=100
+MARK_ID=22
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `SSH_PORT` | `22` | The local SSH server port that should remain reachable. |
 | `CHECK_INTERVAL` | `10` | Number of seconds between route and firewall checks. |
+| `TABLE_ID` | `100` | Dedicated policy routing table used for marked replies. |
+| `MARK_ID` | `22` | `fwmark` and `connmark` value used to tag inbound connections and their replies. |
 
 After changing the configuration, restart the service:
 
 ```bash
-sudo systemctl restart ssh-keeper.service
+sudo systemctl restart vpn-lockout-guard.service
 ```
 
 Follow logs:
 
 ```bash
-sudo journalctl -u ssh-keeper.service -f
+sudo journalctl -u vpn-lockout-guard.service -f
 ```
 
 ## Uninstallation
 
-To remove SSH Keeper:
+To remove VPN Lockout Guard:
 
 ```bash
 sudo ./uninstall.sh
@@ -158,13 +144,12 @@ sudo ./uninstall.sh
 
 The uninstall script will:
 
-- Stop the service if it is running
-- Disable the service at boot
-- Remove the `systemd` service file
+- Stop and disable `vpn-lockout-guard.service`
+- Remove the installed `systemd` service file
 - Remove the installed executable
-- Remove `/usr/local/libexec/ssh-keeper` if it is empty
-- Remove `/etc/default/ssh-keeper`
-- Remove legacy binary paths from older versions if they exist
+- Remove `/usr/local/libexec/vpn-lockout-guard` if it is empty
+- Remove `/etc/default/vpn-lockout-guard`
+- Remove legacy `ssh-keeper` service, binary, and config files if they exist
 - Reload `systemd`
 
 ## Troubleshooting
@@ -174,52 +159,30 @@ The uninstall script will:
 Check the service status and logs:
 
 ```bash
-sudo systemctl status ssh-keeper.service
-sudo journalctl -u ssh-keeper.service -n 100 --no-pager
+sudo systemctl status vpn-lockout-guard.service
+sudo journalctl -u vpn-lockout-guard.service -n 100 --no-pager
 ```
 
-### The SSH port is wrong
+### No non-VPN route is found
 
-If your SSH server does not listen on port `22`, update `SSH_PORT` in `/etc/default/ssh-keeper`:
-
-```bash
-SSH_PORT=2222
-```
-
-Then restart the service:
-
-```bash
-sudo systemctl restart ssh-keeper.service
-```
-
-### No route is created
-
-Make sure an SSH connection is established on the configured port:
-
-```bash
-ss -Htn state established
-```
-
-Also check the available default routes:
+Check the available default routes:
 
 ```bash
 ip -4 route show default
 ```
 
-SSH Keeper intentionally ignores default routes through `tun*` and `wg*` interfaces. It needs a non-VPN default route so it can send SSH replies through the server's original public network path.
+VPN Lockout Guard intentionally ignores default routes through `tun*` and `wg*`
+interfaces. It needs a non-VPN default route so it can send marked replies
+through the server's original public network path.
 
-### The iptables rule is not added
+### The mark or routing table conflicts
 
-If `iptables` is not installed, this step is skipped automatically. If it is installed, check the `INPUT` rules:
-
-```bash
-sudo iptables -S INPUT
-```
+If another service already uses the same mark or routing table, update
+`MARK_ID` or `TABLE_ID` in `/etc/default/vpn-lockout-guard`, then restart the
+service.
 
 ## Security Notes
 
-- SSH Keeper allows the configured SSH port in `iptables`. Make sure `SSH_PORT` matches the SSH service you actually want to expose.
-- Use SSH key authentication, disable password login where possible, and harden your `sshd` configuration.
-- This tool is not a replacement for a complete firewall policy. Its purpose is to preserve administrative SSH access when routing changes.
-- If multiple SSH clients are connected at the same time, the script uses the first valid IPv4 client it finds.
-- SSH Keeper currently focuses on IPv4.
+- This tool changes routing behavior for marked inbound connections; review your firewall policy separately.
+- Choose `MARK_ID` and `TABLE_ID` values that do not conflict with other policy routing tools on the server.
+- This tool currently focuses on IPv4.

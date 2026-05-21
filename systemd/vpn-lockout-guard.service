@@ -1,13 +1,13 @@
 [Unit]
-Description=Keep SSH reachable while VPN is active
+Description=Prevent VPN routing from locking out inbound connections
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-EnvironmentFile=-/etc/default/ssh-keeper
-ExecStart=/usr/local/libexec/ssh-keeper/ssh-keeper
+EnvironmentFile=-/etc/default/vpn-lockout-guard
+ExecStart=/usr/local/libexec/vpn-lockout-guard/vpn-lockout-guard
 Restart=on-failure
 RestartSec=5
 

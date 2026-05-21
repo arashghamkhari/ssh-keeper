@@ -1,0 +1,9 @@
+# Default settings for vpn-lockout-guard.
+#
+# CHECK_INTERVAL is the number of seconds between route/firewall checks.
+# TABLE_ID is the dedicated policy routing table used for marked replies.
+# MARK_ID is the fwmark/connmark value used by iptables and ip rule.
+
+CHECK_INTERVAL=5
+TABLE_ID=100
+MARK_ID=22

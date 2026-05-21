@@ -1,7 +1,0 @@
-# Default settings for ssh-keeper.
-#
-# SSH_PORT is the local sshd port that should remain reachable.
-# CHECK_INTERVAL is the number of seconds between route/firewall checks.
-
-SSH_PORT=22
-CHECK_INTERVAL=10

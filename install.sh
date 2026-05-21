@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-echo "Installing SSH Keeper..."
+echo "Installing VPN Lockout Guard..."
 
 if [ "$EUID" -ne 0 ]; then
   echo "Please run as root" >&2
@@ -11,13 +11,15 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-BINARY_SRC="$SCRIPT_DIR/ssh-keeper"
-SERVICE_SRC="$SCRIPT_DIR/ssh-keeper.service"
-CONFIG_SRC="$SCRIPT_DIR/ssh-keeper.default"
+BINARY_SRC="$SCRIPT_DIR/src/vpn-lockout-guard"
+SERVICE_SRC="$SCRIPT_DIR/systemd/vpn-lockout-guard.service"
+CONFIG_SRC="$SCRIPT_DIR/config/vpn-lockout-guard.default"
 
-BINARY_DEST="/usr/local/libexec/ssh-keeper/ssh-keeper"
-SERVICE_DEST="/etc/systemd/system/ssh-keeper.service"
-CONFIG_DEST="/etc/default/ssh-keeper"
+BINARY_DIR="/usr/local/libexec/vpn-lockout-guard"
+BINARY_DEST="$BINARY_DIR/vpn-lockout-guard"
+SERVICE_NAME="vpn-lockout-guard"
+SERVICE_DEST="/etc/systemd/system/${SERVICE_NAME}.service"
+CONFIG_DEST="/etc/default/vpn-lockout-guard"
 
 for path in "$BINARY_SRC" "$SERVICE_SRC" "$CONFIG_SRC"; do
   if [ ! -f "$path" ]; then
@@ -26,7 +28,7 @@ for path in "$BINARY_SRC" "$SERVICE_SRC" "$CONFIG_SRC"; do
   fi
 done
 
-install -d -m 755 /usr/local/libexec/ssh-keeper /etc/systemd/system /etc/default
+install -d -m 755 "$BINARY_DIR" /etc/systemd/system /etc/default
 install -m 755 "$BINARY_SRC" "$BINARY_DEST"
 install -m 644 "$SERVICE_SRC" "$SERVICE_DEST"
 
@@ -37,9 +39,9 @@ else
 fi
 
 systemctl daemon-reload
-systemctl enable ssh-keeper.service
-systemctl restart ssh-keeper.service
+systemctl enable "${SERVICE_NAME}.service"
+systemctl restart "${SERVICE_NAME}.service"
 
 echo "Installation complete."
 echo "Service status:"
-systemctl status ssh-keeper.service --no-pager
+systemctl status "${SERVICE_NAME}.service" --no-pager

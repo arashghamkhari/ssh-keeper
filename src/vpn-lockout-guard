@@ -1,0 +1,77 @@
+#!/bin/bash
+
+CHECK_INTERVAL=${CHECK_INTERVAL:-10}
+TABLE_ID=${TABLE_ID:-100}
+# MARK_ID is the fwmark/connmark value used to tag inbound connections
+# that arrived through the server's main non-VPN interface. Reply packets
+# for those same connections restore this mark, and the ip rule below sends
+# them through TABLE_ID so they leave by the same public path.
+MARK_ID=${MARK_ID:-22}
+
+if ! [[ "$CHECK_INTERVAL" =~ ^[0-9]+$ ]] || [ "$CHECK_INTERVAL" -lt 1 ]; then
+    echo "Invalid CHECK_INTERVAL: $CHECK_INTERVAL" >&2
+    exit 2
+fi
+
+if ! [[ "$TABLE_ID" =~ ^[0-9]+$ ]] || [ "$TABLE_ID" -lt 1 ]; then
+    echo "Invalid TABLE_ID: $TABLE_ID" >&2
+    exit 2
+fi
+
+if ! [[ "$MARK_ID" =~ ^[0-9]+$ ]] || [ "$MARK_ID" -lt 1 ]; then
+    echo "Invalid MARK_ID: $MARK_ID" >&2
+    exit 2
+fi
+
+for command in ip iptables awk grep sleep; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "Required command not found: $command" >&2
+        exit 2
+    fi
+done
+
+while true; do
+
+    MAIN_ROUTE=$(ip -4 route show default | awk '$0 !~ /(^| )dev tun/ && $0 !~ /(^| )dev wg/ { print; exit }')
+    MAIN_IF=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit } }' <<<"$MAIN_ROUTE")
+    MAIN_GW=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit } }' <<<"$MAIN_ROUTE")
+
+    if [ -z "$MAIN_IF" ]; then
+        sleep "$CHECK_INTERVAL"
+        continue
+    fi
+
+    while iptables -t mangle -D PREROUTING -m conntrack --ctstate NEW \
+        -j CONNMARK --set-mark "$MARK_ID" &>/dev/null; do
+        :
+    done
+
+    while iptables -t mangle -D OUTPUT -m connmark --mark "$MARK_ID" \
+        -j MARK --set-mark "$MARK_ID" &>/dev/null; do
+        :
+    done
+
+    # Mark only new connections that entered through the main non-VPN path.
+    iptables -t mangle -C PREROUTING -i "$MAIN_IF" -m conntrack --ctstate NEW \
+        -j CONNMARK --set-mark "$MARK_ID" &>/dev/null || \
+    iptables -t mangle -A PREROUTING -i "$MAIN_IF" -m conntrack --ctstate NEW \
+        -j CONNMARK --set-mark "$MARK_ID" &>/dev/null
+
+    # Copy the saved connection mark back to locally generated reply packets.
+    iptables -t mangle -C OUTPUT -m connmark --mark "$MARK_ID" \
+        -j CONNMARK --restore-mark &>/dev/null || \
+    iptables -t mangle -A OUTPUT -m connmark --mark "$MARK_ID" \
+        -j CONNMARK --restore-mark &>/dev/null
+
+    if [ -n "$MAIN_GW" ]; then
+        ip route replace default via "$MAIN_GW" dev "$MAIN_IF" table "$TABLE_ID" &>/dev/null
+    else
+        ip route replace default dev "$MAIN_IF" table "$TABLE_ID" &>/dev/null
+    fi
+
+    ip rule list | grep -q "fwmark 0x$(printf '%x' "$MARK_ID").*lookup $TABLE_ID" || \
+        ip rule add fwmark "$MARK_ID" table "$TABLE_ID" &>/dev/null
+
+    sleep "$CHECK_INTERVAL"
+
+done
